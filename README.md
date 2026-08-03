@@ -14,6 +14,23 @@ Hoặc:
 python -m websearchagent
 ```
 
+### Chạy web chatbox
+
+Khởi động FastAPI ở thư mục gốc dự án:
+
+```bash
+websearchagent-web --reload
+```
+
+Sau đó mở frontend trong `src/web`:
+
+```bash
+npm install
+npm run dev
+```
+
+Frontend React gọi API qua `/api/chat` để hiển thị hội thoại và danh sách nguồn.
+
 ### Lệnh trong CLI
 
 - `/help`: xem trợ giúp
