@@ -1,156 +1,110 @@
 from __future__ import annotations
 
 import json
-from typing import Any, TypedDict
-from urllib.request import Request, urlopen
+import sqlite3
+from dataclasses import asdict
+from typing import Any
 
-from langgraph.graph import END, START, StateGraph
+from deepagents import create_deep_agent
+from langchain.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_openrouter import ChatOpenRouter
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .config.config import get_settings
 from .tools import SearchResult, TavilySearch, WebSearchTool
 
 
-class AgentState(TypedDict, total=False):
-	query: str
-	results: list[SearchResult]
-	answer: str
-	context: str
-	error: str
+SYSTEM_PROMPT = """Bạn là trợ lý nghiên cứu web chuyên sâu.
+Luôn dùng công cụ tavily_search khi câu hỏi cần thông tin từ web hoặc thông tin mới.
+Tổng hợp chính xác, nêu rõ giới hạn nguồn và trích dẫn bằng URL hoặc số thứ tự nguồn.
+Trả lời bằng ngôn ngữ của người dùng."""
 
 
-def _request_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int = 30) -> dict[str, Any]:
-	data = json.dumps(payload).encode("utf-8")
-	request = Request(url, data=data, headers=headers, method="POST")
-	with urlopen(request, timeout=timeout) as response:
-		return json.loads(response.read().decode("utf-8", errors="ignore"))
-
-
-def _format_answer(query: str, results: list[SearchResult]) -> str:
-	if not query:
-		return "Bạn hãy nhập một truy vấn để bắt đầu."
-
-	if not results:
-		return (
-			f"Tôi chưa lấy được kết quả web cho: {query}\n"
-			"Hãy thử viết lại truy vấn ngắn hơn hoặc kiểm tra kết nối mạng."
+class DeepWebAgent:
+	def __init__(self, search_tool: WebSearchTool | None = None):
+		settings = get_settings()
+		settings.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+		self.search_tool = search_tool or TavilySearch()
+		self.connection = sqlite3.connect(settings.DATABASE_PATH, check_same_thread=False)
+		self.checkpointer = SqliteSaver(self.connection)
+		model = ChatOpenRouter(
+			model=settings.OPENROUTER_MODEL,
+			api_key=settings.OPENROUTER_API_KEY,
+			temperature=settings.OPENROUTER_TEMPERATURE,
+			app_url=settings.OPENROUTER_HTTP_REFERER,
+			app_title=settings.OPENROUTER_APP_NAME,
 		)
 
-	lines = [f"Kết quả cho: {query}", ""]
-	for index, result in enumerate(results, start=1):
-		lines.append(f"{index}. {result.title}")
-		if result.snippet:
-			lines.append(f"   {result.snippet}")
-		lines.append(f"   {result.url}")
-		lines.append("")
-	return "\n".join(lines).rstrip()
+		def tavily_search(query: str, max_results: int = 5) -> str:
+			"""Search the live web with Tavily and return normalized sources as JSON."""
+			results = self.search_tool.search(query, max_results=max_results)
+			return json.dumps([asdict(result) for result in results], ensure_ascii=False)
+
+		self.graph = create_deep_agent(
+			model=model,
+			tools=[tavily_search],
+			system_prompt=SYSTEM_PROMPT,
+			checkpointer=self.checkpointer,
+		)
+
+	def ask(self, query: str, session_id: str) -> dict[str, Any]:
+		state = self.graph.invoke(
+			{"messages": [{"role": "user", "content": query}]},
+			config={"configurable": {"thread_id": session_id}},
+		)
+		messages = state.get("messages", [])
+		turn_messages = self._current_turn(messages)
+		answer = self._last_answer(turn_messages)
+		return {"answer": answer, "results": self._sources(turn_messages)}
+
+	def clear_thread(self, session_id: str) -> None:
+		self.checkpointer.delete_thread(session_id)
+
+	@staticmethod
+	def _current_turn(messages: list[Any]) -> list[Any]:
+		for index in range(len(messages) - 1, -1, -1):
+			if isinstance(messages[index], HumanMessage):
+				return messages[index:]
+		return messages
+
+	@staticmethod
+	def _last_answer(messages: list[Any]) -> str:
+		for message in reversed(messages):
+			if isinstance(message, AIMessage) and message.content:
+				if isinstance(message.content, str):
+					return message.content.strip()
+				return "\n".join(
+					str(block.get("text", "")) if isinstance(block, dict) else str(block)
+					for block in message.content
+				).strip()
+		raise RuntimeError("Deep Agent returned no answer")
+
+	@staticmethod
+	def _sources(messages: list[Any]) -> list[SearchResult]:
+		sources: list[SearchResult] = []
+		seen: set[str] = set()
+		for message in messages:
+			if not isinstance(message, ToolMessage) or message.name != "tavily_search":
+				continue
+			try:
+				items = json.loads(str(message.content))
+			except (TypeError, ValueError, json.JSONDecodeError):
+				continue
+			for item in items if isinstance(items, list) else []:
+				url = str(item.get("url", ""))
+				if not url or url in seen:
+					continue
+				seen.add(url)
+				sources.append(SearchResult(str(item.get("title", "")), url, str(item.get("snippet", ""))))
+		return sources
 
 
-def _build_context(results: list[SearchResult]) -> str:
-	if not results:
-		return "No web results available."
-
-	lines = []
-	for index, result in enumerate(results, start=1):
-		lines.append(f"[{index}] {result.title}")
-		if result.snippet:
-			lines.append(f"Snippet: {result.snippet}")
-		lines.append(f"URL: {result.url}")
-		lines.append("")
-	return "\n".join(lines).rstrip()
+DEEP_AGENT = DeepWebAgent()
 
 
-def answer_with_openrouter(query: str, results: list[SearchResult]) -> str:
-	settings = get_settings()
-	api_key = settings.OPENROUTER_API_KEY
-	if not api_key:
-		raise RuntimeError("Missing OPENROUTER_API_KEY in environment or .env file")
-
-	model = settings.OPENROUTER_MODEL
-	base_url = settings.OPENROUTER_BASE_URL
-	context = _build_context(results)
-
-	prompt = (
-		"Bạn là trợ lý tìm kiếm web. Hãy trả lời ngắn gọn, chính xác, và ưu tiên thông tin từ nguồn bên dưới. "
-		"Nếu nguồn không đủ, nói rõ giới hạn. Trích dẫn nguồn bằng số thứ tự trong ngoặc vuông khi phù hợp.\n\n"
-		f"Câu hỏi: {query}\n\n"
-		f"Nguồn web:\n{context}"
-	)
-
-	payload = {
-		"model": model,
-		"messages": [
-			{"role": "system", "content": "Bạn là một trợ lý nghiên cứu web."},
-			{"role": "user", "content": prompt},
-		],
-		"temperature": 0.2,
-	}
-
-	data = _request_json(
-		base_url,
-		payload,
-		headers={
-			"Authorization": f"Bearer {api_key}",
-			"Content-Type": "application/json",
-			"HTTP-Referer": settings.OPENROUTER_HTTP_REFERER,
-			"X-Title": settings.OPENROUTER_APP_NAME,
-		},
-	)
-
-	choices = data.get("choices", [])
-	if not choices:
-		raise RuntimeError("OpenRouter returned no choices")
-
-	message = choices[0].get("message", {})
-	content = str(message.get("content", "")).strip()
-	if not content:
-		raise RuntimeError("OpenRouter returned an empty message")
-	return content
+def ask_agent(query: str, session_id: str) -> dict[str, Any]:
+	return DEEP_AGENT.ask(query, session_id)
 
 
-def build_graph(search_tool: WebSearchTool | None = None):
-	web_search = search_tool or TavilySearch()
-	graph = StateGraph(AgentState)
-
-	def analyze_query(state: AgentState) -> AgentState:
-		return {"query": state.get("query", "").strip()}
-
-	def run_search(state: AgentState) -> AgentState:
-		query = state.get("query", "")
-		if not query:
-			return {"results": []}
-		try:
-			results = web_search.search(query, max_results=get_settings().TAVILY_MAX_RESULTS)
-			return {"results": results, "context": _build_context(results)}
-		except Exception as exc:
-			return {"results": [], "context": "No web results available.", "error": str(exc)}
-
-	def compose_answer(state: AgentState) -> AgentState:
-		query = state.get("query", "")
-		results = state.get("results", [])
-		if not query:
-			return {"answer": _format_answer(query, results)}
-		try:
-			return {"answer": answer_with_openrouter(query, results)}
-		except Exception as exc:
-			fallback = _format_answer(query, results)
-			return {
-				"answer": f"{fallback}\n\n[OpenRouter fallback] {exc}",
-			}
-
-	graph.add_node("analyze_query", analyze_query)
-	graph.add_node("run_search", run_search)
-	graph.add_node("compose_answer", compose_answer)
-
-	graph.add_edge(START, "analyze_query")
-	graph.add_edge("analyze_query", "run_search")
-	graph.add_edge("run_search", "compose_answer")
-	graph.add_edge("compose_answer", END)
-
-	return graph.compile()
-
-
-AGENT_GRAPH = build_graph()
-
-
-def ask_agent(query: str) -> dict[str, Any]:
-	return AGENT_GRAPH.invoke({"query": query})
+def clear_agent_session(session_id: str) -> None:
+	DEEP_AGENT.clear_thread(session_id)

@@ -39,6 +39,7 @@ class Settings(BaseSettings):
 	TAVILY_MAX_RESULTS: int = Field(default=5, ge=1, le=10)
 	TAVILY_INCLUDE_ANSWER: bool = Field(default=False)
 	TAVILY_INCLUDE_RAW_CONTENT: bool = Field(default=False)
+	DATABASE_PATH: Path = Field(default_factory=lambda: repo_root() / "data" / "websearchagent.sqlite3")
 
 
 @lru_cache(maxsize=1)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Prompt
@@ -16,6 +18,7 @@ def _render_answer(answer: str) -> None:
 
 
 def main() -> None:
+    session_id = str(uuid4())
     console.print(
         Panel(
             "LangGraph WebSearchAgent\nNhập truy vấn để tìm web. Gõ /exit để thoát.",
@@ -44,5 +47,5 @@ def main() -> None:
             console.print(help_table)
             continue
 
-        state = ask_agent(query)
+        state = ask_agent(query, session_id)
         _render_answer(state.get("answer", ""))

@@ -10,10 +10,9 @@ type ChatMessage = {
   sources?: ChatSource[]
   error?: string | null
 }
-type ChatSession = { id: number; title: string; messages: ChatMessage[]; updatedAt: number }
+type ChatSession = { id: string; title: string; messages: ChatMessage[]; updatedAt: number }
 type ChatResponse = { answer: string; sources: ChatSource[]; error?: string | null }
 
-const STORAGE_KEY = 'websearchagent:sessions'
 const quickPrompts = [
   ['Tin tức', 'Điểm tin công nghệ mới nhất hôm nay', 'Tóm tắt những tin tức công nghệ đáng chú ý nhất hôm nay và dẫn nguồn.'],
   ['Nghiên cứu', 'Xu hướng AI agent hiện tại', 'Tìm và phân tích các xu hướng AI agent nổi bật hiện nay.'],
@@ -21,18 +20,10 @@ const quickPrompts = [
   ['So sánh', 'So sánh sản phẩm từ nguồn web', 'Hướng dẫn tôi cách so sánh hai sản phẩm dựa trên thông tin mới nhất từ web.'],
 ]
 
-function createSession(id: number): ChatSession {
-  return { id, title: 'Cuộc trò chuyện mới', messages: [], updatedAt: Date.now() }
-}
-
-function loadSessions(): ChatSession[] {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '[]') as ChatSession[]
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed
-  } catch {
-    // Dữ liệu cũ bị lỗi không nên ngăn giao diện khởi động.
-  }
-  return [createSession(1)]
+async function requestNewSession(): Promise<ChatSession> {
+  const response = await fetch('/api/sessions', { method: 'POST' })
+  if (!response.ok) throw new Error('Không thể tạo session mới.')
+  return response.json() as Promise<ChatSession>
 }
 
 function Icon({ children, size = 20 }: { children: ReactNode; size?: number }) {
@@ -48,14 +39,13 @@ const CloseIcon = () => <Icon><path d="m6 6 12 12M18 6 6 18" /></Icon>
 const ExternalIcon = () => <Icon size={15}><path d="M14 5h5v5M19 5l-8 8" /><path d="M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></Icon>
 
 function App() {
-  const [sessions, setSessions] = useState<ChatSession[]>(loadSessions)
-  const [activeSessionId, setActiveSessionId] = useState(() => sessions[0].id)
+  const [sessions, setSessions] = useState<ChatSession[]>([])
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [input, setInput] = useState('')
-  const [loadingSessionId, setLoadingSessionId] = useState<number | null>(null)
+  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const nextMessageId = useRef(Math.max(0, ...sessions.flatMap((s) => s.messages.map((m) => m.id))) + 1)
-  const nextSessionId = useRef(Math.max(0, ...sessions.map((s) => s.id)) + 1)
+  const nextMessageId = useRef(1)
   const endOfChatRef = useRef<HTMLDivElement | null>(null)
 
   const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId) ?? sessions[0], [activeSessionId, sessions])
@@ -66,12 +56,20 @@ function App() {
   const canSend = input.trim().length > 0 && !isLoading
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions))
-    } catch {
-      // Chat vẫn hoạt động nếu trình duyệt chặn hoặc hết dung lượng localStorage.
-    }
-  }, [sessions])
+    void (async () => {
+      try {
+        const response = await fetch('/api/sessions')
+        if (!response.ok) throw new Error('Không thể tải danh sách session.')
+        let storedSessions = await response.json() as ChatSession[]
+        if (storedSessions.length === 0) storedSessions = [await requestNewSession()]
+        setSessions(storedSessions)
+        setActiveSessionId(storedSessions[0].id)
+        nextMessageId.current = Math.max(0, ...storedSessions.flatMap((s) => s.messages.map((m) => m.id))) + 1
+      } catch (caughtError) {
+        setError(caughtError instanceof Error ? caughtError.message : 'Không thể kết nối backend.')
+      }
+    })()
+  }, [])
 
   useEffect(() => {
     endOfChatRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -94,7 +92,7 @@ function App() {
 
     try {
       const response = await fetch('/api/chat', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: trimmed }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId, message: trimmed }),
       })
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { detail?: string } | null
@@ -137,42 +135,42 @@ function App() {
     }
   }
 
-  function createNewSession() {
-    const emptySession = sessions.find((session) => session.messages.length === 0)
-    if (emptySession) setActiveSessionId(emptySession.id)
-    else {
-      const session = createSession(nextSessionId.current++)
+  async function createNewSession() {
+    try {
+      const session = await requestNewSession()
       setSessions((current) => [session, ...current])
       setActiveSessionId(session.id)
+    } catch (caughtError) {
+      setError(caughtError instanceof Error ? caughtError.message : 'Không thể tạo session.')
     }
     setInput('')
     setError(null)
     setSidebarOpen(false)
   }
 
-  function clearCurrentSession() {
+  async function clearCurrentSession() {
     if (!activeSession || currentSessionIsLoading) return
-    setSessions((current) => current.map((session) => session.id === activeSession.id ? createSession(session.id) : session))
+    const response = await fetch(`/api/sessions/${activeSession.id}/messages`, { method: 'DELETE' })
+    if (!response.ok) return setError('Không thể xóa nội dung session.')
+    setSessions((current) => current.map((session) => session.id === activeSession.id ? {
+      ...session, title: 'Cuộc trò chuyện mới', messages: [], updatedAt: Date.now(),
+    } : session))
     setInput('')
     setError(null)
   }
 
-  function deleteSession(event: MouseEvent<HTMLButtonElement>, sessionId: number) {
+  async function deleteSession(event: MouseEvent<HTMLButtonElement>, sessionId: string) {
     event.stopPropagation()
     if (sessionId === loadingSessionId) return
-    setSessions((current) => {
-      const remaining = current.filter((session) => session.id !== sessionId)
-      if (remaining.length === 0) {
-        const replacement = createSession(nextSessionId.current++)
-        setActiveSessionId(replacement.id)
-        return [replacement]
-      }
-      if (sessionId === activeSessionId) setActiveSessionId([...remaining].sort((a, b) => b.updatedAt - a.updatedAt)[0].id)
-      return remaining
-    })
+    const response = await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' })
+    if (!response.ok) return setError('Không thể xóa session.')
+    let remaining = sessions.filter((session) => session.id !== sessionId)
+    if (remaining.length === 0) remaining = [await requestNewSession()]
+    setSessions(remaining)
+    if (sessionId === activeSessionId) setActiveSessionId([...remaining].sort((a, b) => b.updatedAt - a.updatedAt)[0].id)
   }
 
-  function selectSession(sessionId: number) {
+  function selectSession(sessionId: string) {
     setActiveSessionId(sessionId)
     setError(null)
     setSidebarOpen(false)
@@ -187,7 +185,7 @@ function App() {
           <div className="brand-mark"><GlobeIcon /></div><span>WebSearchAgent</span>
           <button type="button" className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Đóng thanh bên"><CloseIcon /></button>
         </div>
-        <button type="button" className="new-chat-button" onClick={createNewSession}><NewChatIcon /><span>Cuộc trò chuyện mới</span></button>
+        <button type="button" className="new-chat-button" onClick={() => void createNewSession()}><NewChatIcon /><span>Cuộc trò chuyện mới</span></button>
         <div className="sidebar-search" aria-hidden="true"><SearchIcon /><span>Tìm kiếm cuộc trò chuyện</span><kbd>⌘ K</kbd></div>
 
         <div className="history">
@@ -199,7 +197,7 @@ function App() {
                   <span className="session-title">{session.title}</span>
                   <span className="session-preview">{session.messages.at(-1)?.content.replace(/\s+/g, ' ').slice(0, 48) || 'Chưa có nội dung'}</span>
                 </button>
-                <button type="button" className="session-delete" onClick={(event) => deleteSession(event, session.id)} disabled={session.id === loadingSessionId} aria-label={`Xóa ${session.title}`} title="Xóa cuộc trò chuyện"><TrashIcon /></button>
+                <button type="button" className="session-delete" onClick={(event) => void deleteSession(event, session.id)} disabled={session.id === loadingSessionId} aria-label={`Xóa ${session.title}`} title="Xóa cuộc trò chuyện"><TrashIcon /></button>
               </div>
             ))}
           </div>
@@ -217,7 +215,7 @@ function App() {
             <strong>{activeSession?.title ?? 'Cuộc trò chuyện mới'}</strong>
             <span>{currentSessionIsLoading ? 'Đang tìm kiếm trên web…' : isLoading ? 'Đang xử lý phiên khác…' : 'Tìm kiếm web được bật'}</span>
           </div>
-          <button type="button" className="icon-button clear-button" onClick={clearCurrentSession} disabled={messages.length === 0 || currentSessionIsLoading} aria-label="Xóa nội dung cuộc trò chuyện" title="Xóa nội dung"><TrashIcon /></button>
+          <button type="button" className="icon-button clear-button" onClick={() => void clearCurrentSession()} disabled={messages.length === 0 || currentSessionIsLoading} aria-label="Xóa nội dung cuộc trò chuyện" title="Xóa nội dung"><TrashIcon /></button>
         </header>
 
         <div className={`conversation ${messages.length === 0 ? 'empty' : ''}`}>
