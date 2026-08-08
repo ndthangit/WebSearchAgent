@@ -1,23 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 from typing import Any, TypedDict
-from urllib.error import URLError
 from urllib.request import Request, urlopen
-import html
-import re
 
 from langgraph.graph import END, START, StateGraph
 
 from .config.config import get_settings
-
-
-@dataclass(slots=True)
-class SearchResult:
-	title: str
-	url: str
-	snippet: str
+from .tools import SearchResult, search_web
 
 
 class AgentState(TypedDict, total=False):
@@ -28,49 +18,11 @@ class AgentState(TypedDict, total=False):
 	error: str
 
 
-def _clean_text(value: str) -> str:
-	return re.sub(r"\s+", " ", html.unescape(value)).strip()
-
-
 def _request_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int = 30) -> dict[str, Any]:
 	data = json.dumps(payload).encode("utf-8")
 	request = Request(url, data=data, headers=headers, method="POST")
 	with urlopen(request, timeout=timeout) as response:
 		return json.loads(response.read().decode("utf-8", errors="ignore"))
-
-
-def search_web(query: str, max_results: int = 5) -> list[SearchResult]:
-	settings = get_settings()
-	api_key = settings.TAVILY_API_KEY
-	if not api_key:
-		raise RuntimeError("Missing TAVILY_API_KEY in environment or .env file")
-
-	try:
-		payload = {
-			"api_key": api_key,
-			"query": query,
-			"max_results": settings.TAVILY_MAX_RESULTS if max_results is None else max_results,
-			"include_answer": settings.TAVILY_INCLUDE_ANSWER,
-			"include_raw_content": settings.TAVILY_INCLUDE_RAW_CONTENT,
-		}
-		data = _request_json(
-			"https://api.tavily.com/search",
-			payload,
-			headers={"Content-Type": "application/json"},
-		)
-	except (URLError, ValueError, json.JSONDecodeError, RuntimeError):
-		return []
-
-	results: list[SearchResult] = []
-	for item in data.get("results", [])[:max_results]:
-		results.append(
-			SearchResult(
-				title=_clean_text(str(item.get("title", ""))),
-				url=_clean_text(str(item.get("url", ""))),
-				snippet=_clean_text(str(item.get("content", item.get("snippet", "")))),
-			)
-		)
-	return results
 
 
 def _format_answer(query: str, results: list[SearchResult]) -> str:
