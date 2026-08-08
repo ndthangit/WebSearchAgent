@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 from langgraph.graph import END, START, StateGraph
 
 from .config.config import get_settings
-from .tools import SearchResult, search_web
+from .tools import SearchResult, TavilySearch, WebSearchTool
 
 
 class AgentState(TypedDict, total=False):
@@ -107,7 +107,8 @@ def answer_with_openrouter(query: str, results: list[SearchResult]) -> str:
 	return content
 
 
-def build_graph():
+def build_graph(search_tool: WebSearchTool | None = None):
+	web_search = search_tool or TavilySearch()
 	graph = StateGraph(AgentState)
 
 	def analyze_query(state: AgentState) -> AgentState:
@@ -118,7 +119,7 @@ def build_graph():
 		if not query:
 			return {"results": []}
 		try:
-			results = search_web(query, max_results=get_settings().TAVILY_MAX_RESULTS)
+			results = web_search.search(query, max_results=get_settings().TAVILY_MAX_RESULTS)
 			return {"results": results, "context": _build_context(results)}
 		except Exception as exc:
 			return {"results": [], "context": "No web results available.", "error": str(exc)}
