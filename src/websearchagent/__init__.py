@@ -1,1 +1,3 @@
-from .cli import main
+"""WebSearchAgent package."""
+
+__version__ = "0.1.0"

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import json
-import sqlite3
-import threading
+import atexit
 import base64
+import json
 import os
+import sqlite3
 import sys
+import threading
 from dataclasses import asdict
+from functools import lru_cache
 from typing import Any
 
 from deepagents import create_deep_agent
@@ -16,21 +18,25 @@ from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .config.config import get_settings
+from .prompt import DEEP_AGENT_SYSTEM_PROMPT
 from .tools import SearchResult, TavilySearch, WebSearchTool
-
-
-SYSTEM_PROMPT = """Bạn là trợ lý nghiên cứu web chuyên sâu.
-Luôn dùng công cụ tavily_search khi câu hỏi cần thông tin từ web hoặc thông tin mới.
-Bạn có một workspace coding vật lý và các công cụ đọc, ghi, sửa, tìm file và chạy shell.
-Khi làm tác vụ lập trình, hãy kiểm tra file hiện có, thực hiện thay đổi trong workspace và chạy kiểm thử phù hợp.
-File người dùng tải lên nằm dưới /sessions/<session_id>/uploads/.
-Tổng hợp chính xác, nêu rõ giới hạn nguồn và trích dẫn bằng URL hoặc số thứ tự nguồn.
-Trả lời bằng ngôn ngữ của người dùng."""
 
 
 class DeepWebAgent:
 	def __init__(self, search_tool: WebSearchTool | None = None):
 		settings = get_settings()
+		missing_keys = [
+			name
+			for name, value in (
+				("OPENROUTER_API_KEY", settings.OPENROUTER_API_KEY),
+				("TAVILY_API_KEY", settings.TAVILY_API_KEY),
+			)
+			if not value
+		]
+		if missing_keys:
+			raise RuntimeError(
+				"Missing required configuration: " + ", ".join(missing_keys)
+			)
 		settings.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 		settings.AGENT_WORKSPACE_PATH.mkdir(parents=True, exist_ok=True)
 		self.search_tool = search_tool or TavilySearch()
@@ -47,6 +53,7 @@ class DeepWebAgent:
 		self._session_locks_guard = threading.Lock()
 		self.connection = sqlite3.connect(settings.DATABASE_PATH, check_same_thread=False)
 		self.checkpointer = SqliteSaver(self.connection)
+		self._closed = False
 		model = ChatOpenRouter(
 			model=settings.OPENROUTER_MODEL,
 			api_key=settings.OPENROUTER_API_KEY,
@@ -63,7 +70,7 @@ class DeepWebAgent:
 		self.graph = create_deep_agent(
 			model=model,
 			tools=[tavily_search],
-			system_prompt=SYSTEM_PROMPT,
+			system_prompt=DEEP_AGENT_SYSTEM_PROMPT,
 			backend=self.backend,
 			checkpointer=self.checkpointer,
 		)
@@ -95,6 +102,11 @@ class DeepWebAgent:
 				target.write_bytes(base64.b64decode(content))
 			else:
 				target.write_text(content, encoding="utf-8")
+
+	def close(self) -> None:
+		if not self._closed:
+			self.connection.close()
+			self._closed = True
 
 	def _get_session_lock(self, session_id: str) -> threading.Lock:
 		with self._session_locks_guard:
@@ -139,16 +151,27 @@ class DeepWebAgent:
 		return sources
 
 
-DEEP_AGENT = DeepWebAgent()
+@lru_cache(maxsize=1)
+def get_agent() -> DeepWebAgent:
+	return DeepWebAgent()
+
+
+def close_agent() -> None:
+	if get_agent.cache_info().currsize:
+		get_agent().close()
+		get_agent.cache_clear()
 
 
 def ask_agent(query: str, session_id: str) -> dict[str, Any]:
-	return DEEP_AGENT.ask(query, session_id)
+	return get_agent().ask(query, session_id)
 
 
 def clear_agent_session(session_id: str) -> None:
-	DEEP_AGENT.clear_thread(session_id)
+	get_agent().clear_thread(session_id)
 
 
 def upload_agent_file(session_id: str, path: str, content: str, encoding: str) -> None:
-	DEEP_AGENT.add_file(session_id, path, content, encoding)
+	get_agent().add_file(session_id, path, content, encoding)
+
+
+atexit.register(close_agent)
