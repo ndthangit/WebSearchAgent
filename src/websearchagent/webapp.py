@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import re
 from argparse import ArgumentParser
 from dataclasses import asdict
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .agent import SearchResult, ask_agent, clear_agent_session
+from .agent import SearchResult, ask_agent, clear_agent_session, upload_agent_file
 from .config.config import get_settings, repo_root
 from .models.session import SessionRepository, StoredSession
 
@@ -19,6 +22,7 @@ from .models.session import SessionRepository, StoredSession
 class ChatRequest(BaseModel):
 	session_id: str = Field(min_length=1)
 	message: str = Field(min_length=1, max_length=4000)
+	file_paths: list[str] = Field(default_factory=list, max_length=20)
 
 
 class ChatSource(BaseModel):
@@ -46,6 +50,13 @@ class SessionResponse(BaseModel):
 	title: str
 	messages: list[SessionMessageResponse] = Field(default_factory=list)
 	updatedAt: int
+
+
+class UploadedFileResponse(BaseModel):
+	name: str
+	path: str
+	size: int
+	content_type: str
 
 
 def _dist_dir() -> Path:
@@ -113,14 +124,35 @@ def create_app() -> FastAPI:
 	async def delete_session(session_id: str) -> None:
 		if not repository.delete_session(session_id):
 			raise HTTPException(status_code=404, detail="Session not found")
-		clear_agent_session(session_id)
+		await asyncio.to_thread(clear_agent_session, session_id)
 
 	@app.delete("/api/sessions/{session_id}/messages", status_code=204)
 	async def clear_session(session_id: str) -> None:
 		if not repository.session_exists(session_id):
 			raise HTTPException(status_code=404, detail="Session not found")
 		repository.clear_session(session_id)
-		clear_agent_session(session_id)
+		await asyncio.to_thread(clear_agent_session, session_id)
+
+	@app.post("/api/sessions/{session_id}/files", response_model=UploadedFileResponse, status_code=201)
+	async def upload_file(session_id: str, file: UploadFile = File(...)) -> UploadedFileResponse:
+		if not repository.session_exists(session_id):
+			raise HTTPException(status_code=404, detail="Session not found")
+		data = await file.read(10 * 1024 * 1024 + 1)
+		if len(data) > 10 * 1024 * 1024:
+			raise HTTPException(status_code=413, detail="File must not exceed 10 MB")
+		original_name = file.filename or "uploaded-file"
+		name = re.sub(r"[^\w. -]", "_", original_name.replace("\\", "/").split("/")[-1]).strip(". ")
+		name = name or "uploaded-file"
+		path = f"/sessions/{session_id}/uploads/{name}"
+		content_type = file.content_type or "application/octet-stream"
+		if content_type.startswith("text/") or name.lower().endswith((".json", ".csv", ".md", ".xml", ".yaml", ".yml")):
+			content = data.decode("utf-8", errors="replace")
+			encoding = "utf-8"
+		else:
+			content = base64.b64encode(data).decode("ascii")
+			encoding = "base64"
+		await asyncio.to_thread(upload_agent_file, session_id, path, content, encoding)
+		return UploadedFileResponse(name=name, path=path, size=len(data), content_type=content_type)
 
 	@app.post("/api/chat", response_model=ChatResponse)
 	async def chat(request: ChatRequest) -> ChatResponse:
@@ -131,8 +163,15 @@ def create_app() -> FastAPI:
 			raise HTTPException(status_code=404, detail="Session not found")
 
 		repository.append_message(request.session_id, "user", query)
+		expected_prefix = f"/sessions/{request.session_id}/uploads/"
+		file_paths = [path for path in request.file_paths if path.startswith(expected_prefix)]
+		agent_query = query
+		if file_paths:
+			agent_query += "\n\nCác file người dùng đính kèm trong filesystem ảo:\n" + "\n".join(
+				f"- {path}" for path in file_paths
+			)
 		try:
-			state = ask_agent(query, request.session_id)
+			state = await asyncio.to_thread(ask_agent, agent_query, request.session_id)
 		except Exception as exc:  # pragma: no cover
 			repository.append_message(
 				request.session_id,

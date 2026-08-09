@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import './App.css'
 
 type ChatSource = { title: string; url: string; snippet: string }
@@ -12,6 +12,7 @@ type ChatMessage = {
 }
 type ChatSession = { id: string; title: string; messages: ChatMessage[]; updatedAt: number }
 type ChatResponse = { answer: string; sources: ChatSource[]; error?: string | null }
+type UploadedFile = { name: string; path: string; size: number; content_type: string }
 
 const quickPrompts = [
   ['Tin tức', 'Điểm tin công nghệ mới nhất hôm nay', 'Tóm tắt những tin tức công nghệ đáng chú ý nhất hôm nay và dẫn nguồn.'],
@@ -37,23 +38,29 @@ const SendIcon = () => <Icon size={19}><path d="m5 12 7-7 7 7M12 19V5" /></Icon>
 const GlobeIcon = () => <Icon size={22}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></Icon>
 const CloseIcon = () => <Icon><path d="m6 6 12 12M18 6 6 18" /></Icon>
 const ExternalIcon = () => <Icon size={15}><path d="M14 5h5v5M19 5l-8 8" /><path d="M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></Icon>
+const AttachIcon = () => <Icon size={18}><path d="m20.5 11.5-8.8 8.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" /></Icon>
 
 function App() {
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [input, setInput] = useState('')
-  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null)
+  const [loadingSessionIds, setLoadingSessionIds] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [pendingFiles, setPendingFiles] = useState<Record<string, UploadedFile[]>>({})
+  const [uploadingSessionIds, setUploadingSessionIds] = useState<Set<string>>(() => new Set())
   const nextMessageId = useRef(1)
   const endOfChatRef = useRef<HTMLDivElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId) ?? sessions[0], [activeSessionId, sessions])
   const messages = useMemo(() => activeSession?.messages ?? [], [activeSession])
   const sessionSummaries = useMemo(() => [...sessions].sort((a, b) => b.updatedAt - a.updatedAt), [sessions])
-  const isLoading = loadingSessionId !== null
-  const currentSessionIsLoading = loadingSessionId === activeSessionId
-  const canSend = input.trim().length > 0 && !isLoading
+  const isLoading = loadingSessionIds.size > 0
+  const currentSessionIsLoading = activeSessionId !== null && loadingSessionIds.has(activeSessionId)
+  const currentFiles = activeSessionId ? pendingFiles[activeSessionId] ?? [] : []
+  const currentSessionIsUploading = activeSessionId !== null && uploadingSessionIds.has(activeSessionId)
+  const canSend = input.trim().length > 0 && !currentSessionIsLoading && !currentSessionIsUploading
 
   useEffect(() => {
     void (async () => {
@@ -77,8 +84,9 @@ function App() {
 
   async function sendMessage(messageText: string) {
     const trimmed = messageText.trim()
-    if (!trimmed || isLoading || !activeSession) return
+    if (!trimmed || !activeSession || loadingSessionIds.has(activeSession.id)) return
     const sessionId = activeSession.id
+    const filePaths = (pendingFiles[sessionId] ?? []).map((file) => file.path)
     const userMessage: ChatMessage = { id: nextMessageId.current++, role: 'user', content: trimmed }
     setSessions((current) => current.map((session) => session.id === sessionId ? {
       ...session,
@@ -87,18 +95,19 @@ function App() {
       updatedAt: Date.now(),
     } : session))
     setInput('')
-    setLoadingSessionId(sessionId)
+    setLoadingSessionIds((current) => new Set(current).add(sessionId))
     setError(null)
 
     try {
       const response = await fetch('/api/chat', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId, message: trimmed }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId, message: trimmed, file_paths: filePaths }),
       })
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { detail?: string } | null
         throw new Error(payload?.detail ?? `Yêu cầu thất bại với mã ${response.status}`)
       }
       const payload = (await response.json()) as ChatResponse
+      setPendingFiles((current) => ({ ...current, [sessionId]: [] }))
       setSessions((current) => current.map((session) => session.id === sessionId ? {
         ...session,
         messages: [...session.messages, {
@@ -119,7 +128,11 @@ function App() {
         updatedAt: Date.now(),
       } : session))
     } finally {
-      setLoadingSessionId(null)
+      setLoadingSessionIds((current) => {
+        const next = new Set(current)
+        next.delete(sessionId)
+        return next
+      })
     }
   }
 
@@ -132,6 +145,39 @@ function App() {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void sendMessage(input)
+    }
+  }
+
+  async function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    if (!activeSession || files.length === 0) return
+    const sessionId = activeSession.id
+    setUploadingSessionIds((current) => new Set(current).add(sessionId))
+    setError(null)
+    try {
+      const uploaded = await Promise.all(files.map(async (file) => {
+        const body = new FormData()
+        body.append('file', file)
+        const response = await fetch(`/api/sessions/${sessionId}/files`, { method: 'POST', body })
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null) as { detail?: string } | null
+          throw new Error(payload?.detail ?? `Không thể tải lên ${file.name}.`)
+        }
+        return response.json() as Promise<UploadedFile>
+      }))
+      setPendingFiles((current) => ({
+        ...current,
+        [sessionId]: [...(current[sessionId] ?? []), ...uploaded],
+      }))
+    } catch (caughtError) {
+      setError(caughtError instanceof Error ? caughtError.message : 'Không thể tải file lên.')
+    } finally {
+      setUploadingSessionIds((current) => {
+        const next = new Set(current)
+        next.delete(sessionId)
+        return next
+      })
     }
   }
 
@@ -161,7 +207,7 @@ function App() {
 
   async function deleteSession(event: MouseEvent<HTMLButtonElement>, sessionId: string) {
     event.stopPropagation()
-    if (sessionId === loadingSessionId) return
+    if (loadingSessionIds.has(sessionId)) return
     const response = await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' })
     if (!response.ok) return setError('Không thể xóa session.')
     let remaining = sessions.filter((session) => session.id !== sessionId)
@@ -197,7 +243,7 @@ function App() {
                   <span className="session-title">{session.title}</span>
                   <span className="session-preview">{session.messages.at(-1)?.content.replace(/\s+/g, ' ').slice(0, 48) || 'Chưa có nội dung'}</span>
                 </button>
-                <button type="button" className="session-delete" onClick={(event) => void deleteSession(event, session.id)} disabled={session.id === loadingSessionId} aria-label={`Xóa ${session.title}`} title="Xóa cuộc trò chuyện"><TrashIcon /></button>
+                <button type="button" className="session-delete" onClick={(event) => void deleteSession(event, session.id)} disabled={loadingSessionIds.has(session.id)} aria-label={`Xóa ${session.title}`} title="Xóa cuộc trò chuyện"><TrashIcon /></button>
               </div>
             ))}
           </div>
@@ -213,7 +259,7 @@ function App() {
           <button type="button" className="icon-button menu-button" onClick={() => setSidebarOpen(true)} aria-label="Mở danh sách cuộc trò chuyện"><MenuIcon /></button>
           <div className="chat-heading">
             <strong>{activeSession?.title ?? 'Cuộc trò chuyện mới'}</strong>
-            <span>{currentSessionIsLoading ? 'Đang tìm kiếm trên web…' : isLoading ? 'Đang xử lý phiên khác…' : 'Tìm kiếm web được bật'}</span>
+            <span>{currentSessionIsLoading ? 'Đang tìm kiếm trên web…' : isLoading ? 'Sẵn sàng · session khác đang xử lý' : 'Tìm kiếm web được bật'}</span>
           </div>
           <button type="button" className="icon-button clear-button" onClick={() => void clearCurrentSession()} disabled={messages.length === 0 || currentSessionIsLoading} aria-label="Xóa nội dung cuộc trò chuyện" title="Xóa nội dung"><TrashIcon /></button>
         </header>
@@ -227,7 +273,7 @@ function App() {
               <p className="welcome-copy">Đặt câu hỏi, mình sẽ tìm kiếm trên web, tổng hợp câu trả lời và đính kèm các nguồn để bạn kiểm chứng.</p>
               <div className="suggestion-grid">
                 {quickPrompts.map(([eyebrow, label, prompt]) => (
-                  <button key={label} type="button" className="suggestion-card" onClick={() => void sendMessage(prompt)} disabled={isLoading}>
+                  <button key={label} type="button" className="suggestion-card" onClick={() => void sendMessage(prompt)} disabled={currentSessionIsLoading}>
                     <span>{eyebrow}</span><strong>{label}</strong><span className="suggestion-arrow">↗</span>
                   </button>
                 ))}
@@ -270,10 +316,12 @@ function App() {
         </div>
 
         <div className="composer-area">
+          {currentFiles.length ? <div className="attachment-list">{currentFiles.map((file, index) => <span key={`${file.path}-${index}`} title={file.path}>{file.name}</span>)}</div> : null}
           <form className="composer" onSubmit={handleSubmit}>
             <label className="sr-only" htmlFor="message-input">Nhập câu hỏi</label>
-            <textarea id="message-input" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={handleKeyDown} placeholder="Hỏi bất kỳ điều gì…" rows={1} disabled={isLoading} />
-            <div className="composer-actions"><span className="web-badge"><GlobeIcon /> Web</span><button type="submit" className="send-button" disabled={!canSend} aria-label="Gửi câu hỏi"><SendIcon /></button></div>
+            <input ref={fileInputRef} className="file-input" type="file" multiple onChange={(event) => void handleFileUpload(event)} />
+            <textarea id="message-input" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={handleKeyDown} placeholder="Hỏi bất kỳ điều gì…" rows={1} />
+            <div className="composer-actions"><button type="button" className="attach-button" onClick={() => fileInputRef.current?.click()} disabled={!activeSession || currentSessionIsUploading} aria-label="Đính kèm file" title="Đính kèm file"><AttachIcon /></button><span className="web-badge"><GlobeIcon /> Web</span><button type="submit" className="send-button" disabled={!canSend} aria-label="Gửi câu hỏi"><SendIcon /></button></div>
           </form>
           <p className="composer-note">WebSearchAgent có thể mắc lỗi. Hãy kiểm tra lại thông tin quan trọng từ các nguồn.</p>
         </div>

@@ -40,6 +40,7 @@ class Settings(BaseSettings):
 	TAVILY_INCLUDE_ANSWER: bool = Field(default=False)
 	TAVILY_INCLUDE_RAW_CONTENT: bool = Field(default=False)
 	DATABASE_PATH: Path = Field(default_factory=lambda: repo_root() / "data" / "websearchagent.sqlite3")
+	AGENT_WORKSPACE_PATH: Path = Field(default_factory=lambda: repo_root() / "data" / "agent-workspace")
 
 
 @lru_cache(maxsize=1)

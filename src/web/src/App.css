@@ -366,6 +366,26 @@ button { color: inherit; }
   padding: 10px 24px 12px;
   background: linear-gradient(to top, #fff 72%, rgba(255, 255, 255, 0));
 }
+.attachment-list {
+  width: min(820px, 100%);
+  margin: 0 auto 7px;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+}
+.attachment-list span {
+  max-width: 220px;
+  padding: 6px 10px;
+  overflow: hidden;
+  border: 1px solid #ddd;
+  border-radius: 9px;
+  color: #555;
+  background: #fafafa;
+  font-size: .7rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-input { display: none; }
 .composer {
   width: min(820px, 100%);
   min-height: 58px;
@@ -397,8 +417,17 @@ button { color: inherit; }
   line-height: 1.45;
 }
 .composer textarea::placeholder { color: #969696; }
-.composer textarea:disabled { cursor: wait; }
 .composer-actions { height: 40px; display: flex; align-items: center; gap: 8px; }
+.attach-button {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: #666;
+}
+.attach-button:hover:not(:disabled) { background: #f1f1f1; }
+.attach-button:disabled { color: #bbb; cursor: wait; }
 .web-badge {
   height: 29px;
   display: inline-flex;
