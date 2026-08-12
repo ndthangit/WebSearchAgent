@@ -12,7 +12,7 @@ from functools import lru_cache
 from typing import Any
 
 from deepagents import create_deep_agent
-from deepagents.backends import LocalShellBackend
+from deepagents.backends import CompositeBackend, ContextHubBackend, LocalShellBackend
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -20,6 +20,38 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from .config.config import get_settings
 from .prompt import DEEP_AGENT_SYSTEM_PROMPT
 from .tools import SearchResult, TavilySearch, WebSearchTool
+
+CONTEXT_HUB_MOUNT = "/.myagent/"
+CONTEXT_HUB_MEMORY = f"{CONTEXT_HUB_MOUNT}AGENTS.md"
+CONTEXT_HUB_SKILLS = f"{CONTEXT_HUB_MOUNT}skills/"
+LOCAL_AGENT_MEMORY = "/AGENTS.md"
+
+
+def _create_backend(settings: Any) -> LocalShellBackend | CompositeBackend:
+	"""Create the workspace backend and optionally mount Context Hub config."""
+	workspace_path = settings.AGENT_WORKSPACE_PATH.resolve()
+	local_backend = LocalShellBackend(
+		root_dir=workspace_path,
+		virtual_mode=True,
+		timeout=120,
+		max_output_bytes=100_000,
+		env={"PATH": f"{os.path.dirname(sys.executable)}{os.pathsep}{os.environ.get('PATH', '')}"},
+		inherit_env=True,
+	)
+	context_hub_agent = settings.CONTEXT_HUB_AGENT.strip()
+	if not context_hub_agent:
+		return local_backend
+	return CompositeBackend(
+		default=local_backend,
+		routes={CONTEXT_HUB_MOUNT: ContextHubBackend(context_hub_agent)},
+	)
+
+
+def _context_hub_sources(settings: Any) -> tuple[list[str] | None, list[str] | None]:
+	"""Return startup context sources exposed by the mounted Context Hub repo."""
+	if not settings.CONTEXT_HUB_AGENT.strip():
+		return [LOCAL_AGENT_MEMORY], None
+	return [LOCAL_AGENT_MEMORY, CONTEXT_HUB_MEMORY], [CONTEXT_HUB_SKILLS]
 
 
 class DeepWebAgent:
@@ -41,19 +73,13 @@ class DeepWebAgent:
 		settings.AGENT_WORKSPACE_PATH.mkdir(parents=True, exist_ok=True)
 		self.search_tool = search_tool or TavilySearch()
 		self.workspace_path = settings.AGENT_WORKSPACE_PATH.resolve()
-		self.backend = LocalShellBackend(
-			root_dir=self.workspace_path,
-			virtual_mode=True,
-			timeout=120,
-			max_output_bytes=100_000,
-			env={"PATH": f"{os.path.dirname(sys.executable)}{os.pathsep}{os.environ.get('PATH', '')}"},
-			inherit_env=True,
-		)
+		self.backend = _create_backend(settings)
 		self._session_locks: dict[str, threading.Lock] = {}
 		self._session_locks_guard = threading.Lock()
 		self.connection = sqlite3.connect(settings.DATABASE_PATH, check_same_thread=False)
 		self.checkpointer = SqliteSaver(self.connection)
 		self._closed = False
+		memory, skills = _context_hub_sources(settings)
 		model = ChatOpenRouter(
 			model=settings.OPENROUTER_MODEL,
 			api_key=settings.OPENROUTER_API_KEY,
@@ -71,6 +97,8 @@ class DeepWebAgent:
 			model=model,
 			tools=[tavily_search],
 			system_prompt=DEEP_AGENT_SYSTEM_PROMPT,
+			memory=memory,
+			skills=skills,
 			backend=self.backend,
 			checkpointer=self.checkpointer,
 		)

@@ -30,6 +30,7 @@ class Settings(BaseSettings):
 	OPENROUTER_HTTP_REFERER: str = "http://localhost"
 	OPENROUTER_APP_NAME: str = "WebSearchAgent"
 	OPENROUTER_TEMPERATURE: float = Field(default=0.2, ge=0.0, le=2.0)
+	CONTEXT_HUB_AGENT: str = ""
 	TAVILY_MAX_RESULTS: int = Field(default=5, ge=1, le=10)
 	TAVILY_INCLUDE_ANSWER: bool = Field(default=False)
 	TAVILY_INCLUDE_RAW_CONTENT: bool = Field(default=False)
