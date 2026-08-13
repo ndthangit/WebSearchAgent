@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import argparse
 import base64
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -63,8 +65,52 @@ def _upload_file(source_value: str, session_id: str) -> None:
     console.print(f"[green]Đã upload:[/green] {destination}")
 
 
-def main() -> None:
-    session_id = str(uuid4())
+def _run_once(query: str, session_id: str, plain: bool = False) -> int:
+    try:
+        state = ask_agent(query, session_id)
+    except (RuntimeError, OSError) as exc:
+        if plain:
+            console.print(str(exc), style="red", markup=False, stderr=True)
+        else:
+            _render_error(exc)
+        return 1
+
+    answer = str(state.get("answer", ""))
+    if plain:
+        console.print(answer, markup=False)
+    else:
+        _render_answer(answer)
+    return 0
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="websearchagent",
+        description="WebSearchAgent CLI. Use the 'run' command to start the agent.",
+        epilog=(
+            "Examples:\n"
+            "  websearchagent run\n"
+            "  websearchagent run --prompt \"Research LangGraph\"\n"
+            "  websearchagent run --prompt \"Continue\" --session my-session --plain"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("command", choices=("run",), help="Run the agent")
+    parser.add_argument("--prompt", help="Send one request to the agent, then exit")
+    parser.add_argument("--session", help="Reuse a session ID; defaults to a new session")
+    parser.add_argument("--plain", action="store_true", help="Print only the answer, without a Rich panel")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    session_id = args.session or str(uuid4())
+    query = (args.prompt or "").strip()
+    if not query and not sys.stdin.isatty():
+        query = sys.stdin.read().strip()
+    if query:
+        return _run_once(query, session_id, plain=args.plain)
+
     console.print(
         Panel(
             "Deep WebSearchAgent\nNhập câu hỏi hoặc dùng /help để xem các lệnh.",
@@ -77,7 +123,7 @@ def main() -> None:
 
         if query.lower() in {"/exit", "/quit", "exit", "quit"}:
             console.print("Tạm biệt.")
-            return
+            return 0
 
         if query.lower() == "/clear":
             console.clear()
@@ -119,3 +165,7 @@ def main() -> None:
             _render_error(exc)
             continue
         _render_answer(state.get("answer", ""))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
