@@ -9,6 +9,7 @@ import sys
 import threading
 from dataclasses import asdict
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from deepagents import create_deep_agent
@@ -17,7 +18,9 @@ from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from .backend import WorkspaceShellBackend
 from .config.config import get_settings
+from .llm_trace import JsonlLlmTraceHandler
 from .prompt import DEEP_AGENT_SYSTEM_PROMPT
 from .tools import SearchResult, TavilySearch, WebSearchTool
 
@@ -30,7 +33,8 @@ LOCAL_AGENT_MEMORY = "/AGENTS.md"
 def _create_backend(settings: Any) -> LocalShellBackend | CompositeBackend:
 	"""Create the workspace backend and optionally mount Context Hub config."""
 	workspace_path = settings.AGENT_WORKSPACE_PATH.resolve()
-	local_backend = LocalShellBackend(
+	context_hub_agent = settings.CONTEXT_HUB_AGENT.strip()
+	local_backend = WorkspaceShellBackend(
 		root_dir=workspace_path,
 		virtual_mode=True,
 		timeout=120,
@@ -38,7 +42,6 @@ def _create_backend(settings: Any) -> LocalShellBackend | CompositeBackend:
 		env={"PATH": f"{os.path.dirname(sys.executable)}{os.pathsep}{os.environ.get('PATH', '')}"},
 		inherit_env=True,
 	)
-	context_hub_agent = settings.CONTEXT_HUB_AGENT.strip()
 	if not context_hub_agent:
 		return local_backend
 	return CompositeBackend(
@@ -78,6 +81,11 @@ class DeepWebAgent:
 		self._session_locks_guard = threading.Lock()
 		self.connection = sqlite3.connect(settings.DATABASE_PATH, check_same_thread=False)
 		self.checkpointer = SqliteSaver(self.connection)
+		self.trace_handler = (
+			JsonlLlmTraceHandler(Path(settings.LLM_TRACE_PATH).expanduser().resolve())
+			if settings.LLM_TRACE_PATH.strip()
+			else None
+		)
 		self._closed = False
 		memory, skills = _context_hub_sources(settings)
 		model = ChatOpenRouter(
@@ -105,9 +113,12 @@ class DeepWebAgent:
 
 	def ask(self, query: str, session_id: str) -> dict[str, Any]:
 		with self._get_session_lock(session_id):
+			config: dict[str, Any] = {"configurable": {"thread_id": session_id}}
+			if self.trace_handler:
+				config["callbacks"] = [self.trace_handler]
 			state = self.graph.invoke(
 				{"messages": [{"role": "user", "content": query}]},
-				config={"configurable": {"thread_id": session_id}},
+				config=config,
 			)
 		messages = state.get("messages", [])
 		turn_messages = self._current_turn(messages)

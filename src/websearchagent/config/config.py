@@ -36,6 +36,7 @@ class Settings(BaseSettings):
 	TAVILY_INCLUDE_RAW_CONTENT: bool = Field(default=False)
 	DATABASE_PATH: Path = Field(default_factory=lambda: app_data_dir() / "websearchagent.sqlite3")
 	AGENT_WORKSPACE_PATH: Path = Field(default_factory=lambda: app_data_dir() / "agent-workspace")
+	LLM_TRACE_PATH: str = ""
 
 
 @lru_cache(maxsize=1)

@@ -59,7 +59,12 @@ OPENROUTER_HTTP_REFERER=http://localhost
 OPENROUTER_APP_NAME=WebSearchAgent
 CONTEXT_HUB_AGENT=owner/my-agent
 LANGSMITH_API_KEY=your_langsmith_key
+LLM_TRACE_PATH=
 ```
+
+Khi chạy bằng Harbor, từng request và response của LLM được lưu tự động tại
+`artifacts/logs/artifacts/llm-calls.jsonl` trong thư mục trial. Khi chạy CLI
+trực tiếp, đặt `LLM_TRACE_PATH` thành đường dẫn file JSONL để bật trace local.
 
 Nếu không đặt `OPENROUTER_MODEL`, mặc định sẽ là `openai/gpt-4o-mini`.
 
@@ -73,10 +78,32 @@ uv tool install .\dist\websearchagent-0.1.0-py3-none-any.whl
 
 websearchagent
 
+$env:PYTHONPATH = (Get-Location).Path
+
+harbor run -d terminal-bench/terminal-bench-2-1 `
+  --agent benchmarks.harbor_agent:WebSearchHarborAgent `
+  --model nvidia/nemotron-3-super-120b-a12b:free `
+  --env docker `
+  --include-task-name terminal-bench/regex-chess `
+  --ae "OPENROUTER_API_KEY=$env:OPENROUTER_API_KEY" `
+  --ae "TAVILY_API_KEY=$env:TAVILY_API_KEY" `
+  --ae "OPENROUTER_MODEL=nvidia/nemotron-3-super-120b-a12b:free" `
+  --ae "AGENT_WORKSPACE_PATH=/app"
+
 harbor run -d cookbook/test `
   --agent benchmarks.harbor_agent:WebSearchHarborAgent `
   --model nvidia/nemotron-3-super-120b-a12b:free `
   --env docker `
+  --ae "OPENROUTER_API_KEY=$env:OPENROUTER_API_KEY" `
+  --ae "TAVILY_API_KEY=$env:TAVILY_API_KEY" `
+  --ae "OPENROUTER_MODEL=nvidia/nemotron-3-super-120b-a12b:free" `
+  --ae "AGENT_WORKSPACE_PATH=/app"
+
+  harbor run -d gaia/gaia `
+  --agent benchmarks.harbor_agent:WebSearchHarborAgent `
+  --model nvidia/nemotron-3-super-120b-a12b:free `
+  --env docker `
+  --include-task-name gaia/f3917a3d-1d17-4ee2-90c5-683b072218fe `
   --ae "OPENROUTER_API_KEY=$env:OPENROUTER_API_KEY" `
   --ae "TAVILY_API_KEY=$env:TAVILY_API_KEY" `
   --ae "OPENROUTER_MODEL=nvidia/nemotron-3-super-120b-a12b:free" `

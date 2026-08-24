@@ -70,7 +70,14 @@ class WebSearchHarborAgent(BaseInstalledAgent):
             environment,
             command=(
                 'export PATH="$HOME/.local/bin:$PATH" && '
-                f"websearchagent run --prompt {shlex.quote(instruction)} --plain"
+                "mkdir -p /logs/artifacts && "
+                "export LLM_TRACE_PATH=/logs/artifacts/llm-calls.jsonl && "
+                f"websearchagent run --prompt {shlex.quote(instruction)} --plain "
+                "2>&1 | tee /logs/artifacts/websearchagent.log; "
+                "AGENT_EXIT=${PIPESTATUS[0]}; "
+                "mkdir -p /logs/artifacts/app; "
+                "cp -a /app/. /logs/artifacts/app/; "
+                'exit "$AGENT_EXIT"'
             ),
         )
 
