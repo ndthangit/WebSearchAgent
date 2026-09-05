@@ -15,11 +15,11 @@ from typing import Any
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, ContextHubBackend, LocalShellBackend
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .backend import WorkspaceShellBackend
 from .config.config import get_settings
+from .llm import create_chat_model
 from .llm_trace import JsonlLlmTraceHandler
 from .prompt import DEEP_AGENT_SYSTEM_PROMPT
 from .tools import SearchResult, TavilySearch, WebSearchTool
@@ -60,18 +60,8 @@ def _context_hub_sources(settings: Any) -> tuple[list[str] | None, list[str] | N
 class DeepWebAgent:
 	def __init__(self, search_tool: WebSearchTool | None = None):
 		settings = get_settings()
-		missing_keys = [
-			name
-			for name, value in (
-				("OPENROUTER_API_KEY", settings.OPENROUTER_API_KEY),
-				("TAVILY_API_KEY", settings.TAVILY_API_KEY),
-			)
-			if not value
-		]
-		if missing_keys:
-			raise RuntimeError(
-				"Missing required configuration: " + ", ".join(missing_keys)
-			)
+		if not settings.TAVILY_API_KEY:
+			raise RuntimeError("Missing required configuration: TAVILY_API_KEY")
 		settings.DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 		settings.AGENT_WORKSPACE_PATH.mkdir(parents=True, exist_ok=True)
 		self.search_tool = search_tool or TavilySearch()
@@ -88,13 +78,7 @@ class DeepWebAgent:
 		)
 		self._closed = False
 		memory, skills = _context_hub_sources(settings)
-		model = ChatOpenRouter(
-			model=settings.OPENROUTER_MODEL,
-			api_key=settings.OPENROUTER_API_KEY,
-			temperature=settings.OPENROUTER_TEMPERATURE,
-			app_url=settings.OPENROUTER_HTTP_REFERER,
-			app_title=settings.OPENROUTER_APP_NAME,
-		)
+		model = create_chat_model(settings)
 
 		def tavily_search(query: str, max_results: int = 5) -> str:
 			"""Search the live web with Tavily and return normalized sources as JSON."""
@@ -189,28 +173,22 @@ class DeepWebAgent:
 				sources.append(SearchResult(str(item.get("title", "")), url, str(item.get("snippet", ""))))
 		return sources
 
-
 @lru_cache(maxsize=1)
 def get_agent() -> DeepWebAgent:
 	return DeepWebAgent()
-
 
 def close_agent() -> None:
 	if get_agent.cache_info().currsize:
 		get_agent().close()
 		get_agent.cache_clear()
 
-
 def ask_agent(query: str, session_id: str) -> dict[str, Any]:
 	return get_agent().ask(query, session_id)
-
 
 def clear_agent_session(session_id: str) -> None:
 	get_agent().clear_thread(session_id)
 
-
 def upload_agent_file(session_id: str, path: str, content: str, encoding: str) -> None:
 	get_agent().add_file(session_id, path, content, encoding)
-
 
 atexit.register(close_agent)

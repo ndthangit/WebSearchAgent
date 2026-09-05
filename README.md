@@ -108,3 +108,31 @@ harbor run -d cookbook/test `
   --ae "TAVILY_API_KEY=$env:TAVILY_API_KEY" `
   --ae "OPENROUTER_MODEL=nvidia/nemotron-3-super-120b-a12b:free" `
   --ae "AGENT_WORKSPACE_PATH=/app"
+
+### LLM OpenAI-compatible tự host
+
+Để dùng vLLM, Ollama, LM Studio, LocalAI hoặc server tương thích OpenAI khác, cấu hình `.env`:
+
+```env
+LLM_PROVIDER=openai_compatible
+OPENAI_COMPATIBLE_BASE_URL=http://localhost:8000/v1
+OPENAI_COMPATIBLE_MODEL=Qwen/Qwen3-8B
+OPENAI_COMPATIBLE_API_KEY=
+OPENAI_COMPATIBLE_TEMPERATURE=0.2
+TAVILY_API_KEY=your_tavily_key
+```
+
+`OPENAI_COMPATIBLE_API_KEY` có thể để trống với server local không xác thực. Model phía server phải hỗ trợ tool/function calling để agent có thể gọi công cụ tìm kiếm và filesystem.
+
+harbor run -d gaia/gaia `
+  --agent benchmarks.harbor_agent:WebSearchHarborAgent `
+  --model Qwen/Qwen3-8B `
+  --env docker `
+  --include-task-name gaia/f3917a3d-1d17-4ee2-90c5-683b072218fe `
+  --ae "LLM_PROVIDER=openai_compatible" `
+  --ae "OPENAI_COMPATIBLE_BASE_URL=http://host.docker.internal:8000/v1" `
+  --ae "OPENAI_COMPATIBLE_MODEL=Qwen/Qwen3-8B" `
+  --ae "OPENAI_COMPATIBLE_API_KEY=" `
+  --ae "OPENAI_COMPATIBLE_TEMPERATURE=0.2" `
+  --ae "TAVILY_API_KEY=$env:TAVILY_API_KEY" `
+  --ae "AGENT_WORKSPACE_PATH=/app"

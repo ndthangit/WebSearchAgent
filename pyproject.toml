@@ -19,6 +19,7 @@ dependencies = [
     "rich>=15.0.0",
     "python-dotenv>=1.1.1",
     "uvicorn>=0.52.1",
+    "langchain-openai>=1.1.0",
 ]
 
 [project.scripts]
